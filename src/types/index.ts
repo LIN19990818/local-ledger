@@ -47,6 +47,7 @@ export interface Budget {
 }
 
 export interface Settings {
+  paydayPlan?: import('../utils/paydayForecast').PaydayPlan | null;
   id: string;
   isAppLocked: boolean;
   biometricEnabled: boolean;
@@ -115,6 +116,8 @@ export interface BackupData {
   accounts: Account[];
   budgets: Budget[];
   settings: Settings;
+  trackedEvents?: TrackedEvent[];
+  eventLogs?: EventLog[];
 }
 
 export interface QuickAmount {
@@ -124,4 +127,27 @@ export interface QuickAmount {
   categoryId: string;
   categoryName: string;
   categoryIcon: string;
+}
+
+// 事件追踪：记录某类事件的发生时间点（如剪头发、换牙刷、体检）
+export interface TrackedEvent {
+  id: string;
+  name: string;
+  icon: string;
+  suggestedIntervalDays: number | null;  // 建议间隔天数，null=不提醒
+  notifyEnabled: boolean;                // 是否开启推送提醒
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// 事件发生记录
+export interface EventLog {
+  id: string;
+  eventId: string;
+  occurredAt: number;                    // 发生时间
+  note: string;
+  amount: number;                        // 花费金额
+  linkedTransactionId: string | null;    // 可选关联交易ID
+  createdAt: number;
 }

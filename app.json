@@ -1,31 +1,42 @@
 {
   "expo": {
-    "name": "本地记账本",
+    "name": "小林记账",
     "slug": "local-ledger",
-    "version": "1.0.22",
+    "version": "2.3.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "local-ledger",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#4F46E5"
+      "backgroundColor": "#F3F4F6"
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.localledger.app",
-      "infoPlist": {
-        "NSFaceIDUsageDescription": "使用 Face ID 解锁应用"
-      }
+      "bundleIdentifier": "com.localledger.app"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundColor": "#4F46E5"
+        "backgroundColor": "#F3F4F6"
       },
-      "package": "com.localledger.app"
+      "package": "com.localledger.app",
+      "permissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.INTERNET",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
+      "backup": {
+        "userAllowsBackup": true
+      },
+      "versionCode": 8
     },
     "web": {
       "bundler": "metro",
@@ -41,23 +52,19 @@
         }
       ],
       "expo-secure-store",
-      [
-        "expo-local-authentication",
-        {
-          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID."
-        }
-      ],
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "允许访问相册以上传账单凭证"
-        }
-      ],
       "expo-media-library",
-      "expo-file-system"
+      "expo-file-system",
+      "expo-notifications"
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "b68c5ded-747d-451f-bdca-e7023a54e585"
+      }
+    },
+    "owner": "linjunjie2"
   }
 }

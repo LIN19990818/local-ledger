@@ -1,554 +1,336 @@
-import React, { useState, useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  Dimensions,
-  Modal
-} from 'react-native';
+import React, { useMemo, useState, useCallback } from 'react';
+import { View, Text, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { LineChart, BarChart, PieChart } from 'react-native-chart-kit';
+import { useRouter } from 'expo-router';
+import { format, startOfDay, endOfDay, startOfMonth, endOfMonth, startOfWeek, endOfWeek, startOfYear, endOfYear, eachDayOfInterval, eachMonthOfInterval, getDay, isToday, isSameDay } from 'date-fns';
+import { zhCN } from 'date-fns/locale';
 import { useAppStore } from '../../src/store';
-import { colors, spacing, borderRadius, fontSize, fontWeight, shadows } from '../../src/theme/colors';
-import { formatCurrency, formatDate, calculatePercentage, getDateRange } from '../../src/utils/helpers';
-import { TransactionRepository } from '../../src/database/repository';
-import { format, subMonths, subYears, startOfMonth, endOfMonth, startOfDay, endOfDay, startOfYear, endOfYear } from 'date-fns';
-
-const screenWidth = Dimensions.get('window').width;
+import { useTheme, spacing, radius, fontSize, fontWeight, shadow } from '../../src/theme';
+import { Transaction, TransactionType } from '../../src/types';
+import { formatCurrency, getDateRange } from '../../src/utils/helpers';
+import { Card, SectionHeader, Chip, StatCard, EmptyState } from '../../src/components/ui';
+import { CenterDialog, DatePickerSheet } from '../../src/components/ui';
+import { TrendChart, CategoryBars, CategoryStat } from '../../src/components/ui';
 
 type TimeRange = 'day' | 'week' | 'month' | 'year' | 'custom';
-type ChartType = 'line' | 'bar' | 'pie';
-type BreakdownType = 'expense' | 'income';
+type BreakdownType = TransactionType;
+
+const RANGE_LABEL: Record<TimeRange, string> = {
+  day: '今日', week: '本周', month: '本月', year: '本年', custom: '自定义',
+};
 
 export default function StatisticsScreen() {
-  const { account, budget, transactions } = useAppStore();
-  
-  const [timeRange, setTimeRange] = useState<TimeRange>('day');
-  const [chartType, setChartType] = useState<ChartType>('pie');
+  const router = useRouter();
+  const { c } = useTheme();
+  const { transactions, categories } = useAppStore();
+
+  const [timeRange, setTimeRange] = useState<TimeRange>('month');
   const [breakdownType, setBreakdownType] = useState<BreakdownType>('expense');
-  const [stats, setStats] = useState({ income: 0, expense: 0, net: 0 });
-  const [categoryBreakdown, setCategoryBreakdown] = useState<any[]>([]);
-  const [monthlyTrend, setMonthlyTrend] = useState<any[]>([]);
-  const [yearlyData, setYearlyData] = useState<any>(null);
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
-  const [selectedDay, setSelectedDay] = useState(new Date().getDate());
-  const [customStartDate, setCustomStartDate] = useState<Date>(new Date());
-  const [customEndDate, setCustomEndDate] = useState<Date>(new Date());
-  const [datePickerMode, setDatePickerMode] = useState<'month' | 'day'>('month');
+  const [showPicker, setShowPicker] = useState(false);
+  const [showPickerEnd, setShowPickerEnd] = useState(false);
+  const [customStart, setCustomStart] = useState<Date>(startOfMonth(new Date()));
+  const [customEnd, setCustomEnd] = useState<Date>(new Date());
 
-  useEffect(() => {
-    loadStatistics();
-  }, [timeRange, transactions, breakdownType, customStartDate, customEndDate]);
+  const categoryMap = useMemo(() => new Map(categories.map(x => [x.id, x])), [categories]);
 
-  const loadStatistics = async () => {
-    let start: number, end: number;
-    
+  const range = useMemo<{ start: number; end: number }>(() => {
     if (timeRange === 'custom') {
-      start = startOfDay(customStartDate).getTime();
-      end = endOfDay(customEndDate).getTime();
-    } else {
-      const range = getDateRange(timeRange);
-      start = range.start;
-      end = range.end;
+      return { start: startOfDay(customStart).getTime(), end: endOfDay(customEnd).getTime() };
     }
-    
-    const year = timeRange === 'custom' ? selectedYear : new Date().getFullYear();
-    
-    if (timeRange === 'year' || timeRange === 'custom') {
-      const [yearStats, trend, breakdown] = await Promise.all([
-        TransactionRepository.getYearlyStats(year),
-        TransactionRepository.getMonthlyTrend(year),
-        TransactionRepository.getCategoryBreakdown(
-          timeRange === 'custom' ? start : new Date(year, 0, 1).getTime(),
-          timeRange === 'custom' ? end : new Date(year, 11, 31, 23, 59, 59, 999).getTime(),
-          breakdownType
-        )
-      ]);
-      
-      setStats(yearStats);
-      setMonthlyTrend(trend);
-      setCategoryBreakdown(breakdown);
-      
-      const topCategory = breakdown.length > 0 ? {
-        name: breakdown[0].categoryName,
-        amount: breakdown[0].amount,
-        percentage: calculatePercentage(breakdown[0].amount, breakdownType === 'expense' ? yearStats.expense : yearStats.income)
-      } : null;
-      
-      setYearlyData({ topCategory });
-    } else {
-      const [periodStats, breakdown, trend] = await Promise.all([
-        timeRange === 'day' 
-          ? TransactionRepository.getDailyStats(Date.now())
-          : timeRange === 'week'
-          ? TransactionRepository.getWeeklyStats(Date.now())
-          : TransactionRepository.getMonthlyStats(format(new Date(), 'yyyy-MM')),
-        TransactionRepository.getCategoryBreakdown(start, end, breakdownType),
-        TransactionRepository.getMonthlyTrend(new Date().getFullYear())
-      ]);
-      
-      setStats(periodStats);
-      setCategoryBreakdown(breakdown);
-      setMonthlyTrend(trend);
-    }
-  };
+    return getDateRange(timeRange);
+  }, [timeRange, customStart, customEnd]);
 
-  const chartConfig = {
-    backgroundColor: colors.background.light,
-    backgroundGradientFrom: colors.background.light,
-    backgroundGradientTo: colors.background.light,
-    decimalPlaces: 0,
-    color: (opacity = 1) => `rgba(79, 70, 229, ${opacity})`,
-    labelColor: (opacity = 1) => `rgba(15, 23, 42, ${opacity})`,
-    style: {
-      borderRadius: borderRadius.lg
-    },
-    propsForDots: {
-      r: '6',
-      strokeWidth: '2',
-      stroke: colors.primary
-    }
-  };
-
-  const pieColors = [
-    '#4F46E5', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6',
-    '#EC4899', '#06B6D4', '#84CC16', '#F97316', '#6366F1'
-  ];
-
-  const pieData = categoryBreakdown.slice(0, 10).map((item, index) => ({
-    name: item.categoryName,
-    amount: item.amount,
-    color: pieColors[index % pieColors.length],
-    legendFontColor: colors.text.primary.light,
-    legendFontSize: 12
-  }));
-
-  const lineData = {
-    labels: monthlyTrend.length > 0 
-      ? monthlyTrend.slice(-6).map(m => format(new Date(m.month), 'M月'))
-      : ['1月', '2月', '3月', '4月', '5月', '6月'],
-    datasets: [
-      {
-        data: monthlyTrend.length > 0 
-          ? monthlyTrend.slice(-6).map(m => m.income || 0)
-          : [0, 0, 0, 0, 0, 0],
-        color: (opacity = 1) => `rgba(16, 185, 129, ${opacity})`,
-        strokeWidth: 2
-      },
-      {
-        data: monthlyTrend.length > 0 
-          ? monthlyTrend.slice(-6).map(m => m.expense || 0)
-          : [0, 0, 0, 0, 0, 0],
-        color: (opacity = 1) => `rgba(239, 68, 68, ${opacity})`,
-        strokeWidth: 2
+  // 统一计算：收入/支出/净额 + 按 categoryId 的分类明细（统计口径：categoryId 为分类身份）
+  const { stats, breakdown, others } = useMemo(() => {
+    let income = 0, expense = 0;
+    const dates = new Set<number>();
+    const map = new Map<string, { categoryId: string; amount: number; count: number }>();
+    for (const t of transactions) {
+      if (t.date < range.start || t.date > range.end) continue;
+      dates.add(startOfDay(t.date).getTime());
+      if (t.type === 'income') income += t.amount;
+      else expense += t.amount;
+      if (t.type === breakdownType) {
+        const cur = map.get(t.categoryId);
+        if (cur) {
+          cur.amount += t.amount;
+          cur.count += 1;
+        } else {
+          map.set(t.categoryId, { categoryId: t.categoryId, amount: t.amount, count: 1 });
+        }
       }
-    ]
-  };
-
-  const barData = {
-    labels: monthlyTrend.length > 0 
-      ? monthlyTrend.slice(-6).map(m => format(new Date(m.month), 'M月'))
-      : ['1月', '2月', '3月', '4月', '5月', '6月'],
-    datasets: [
-      {
-        data: monthlyTrend.length > 0 
-          ? monthlyTrend.slice(-6).map(m => m.income || 0)
-          : [0, 0, 0, 0, 0, 0],
-        color: (opacity = 1) => colors.success
-      },
-      {
-        data: monthlyTrend.length > 0 
-          ? monthlyTrend.slice(-6).map(m => m.expense || 0)
-          : [0, 0, 0, 0, 0, 0],
-        color: (opacity = 1) => colors.danger
-      }
-    ]
-  };
-
-  const renderTimeRangeSelector = () => (
-    <View style={styles.timeRangeSelector}>
-      {(['day', 'week', 'month', 'year', 'custom'] as TimeRange[]).map(range => (
-        <TouchableOpacity
-          key={range}
-          style={[
-            styles.timeRangeButton,
-            timeRange === range && styles.timeRangeButtonActive
-          ]}
-          onPress={() => {
-            if (range === 'custom') {
-              setShowDatePicker(true);
-            } else {
-              setTimeRange(range);
-            }
-          }}
-        >
-          <Text style={[
-            styles.timeRangeText,
-            timeRange === range && styles.timeRangeTextActive
-          ]}>
-            {range === 'day' ? '今日' : range === 'week' ? '本周' : range === 'month' ? '本月' : range === 'year' ? '本年' : '选择日期'}
-          </Text>
-        </TouchableOpacity>
-      ))}
-    </View>
-  );
-
-  const renderSummaryCards = () => (
-    <View style={styles.summaryContainer}>
-      <View style={[styles.summaryCard, styles.incomeCard]}>
-        <Ionicons name="trending-up" size={24} color={colors.success} />
-        <Text style={styles.summaryLabel}>总收入</Text>
-        <Text style={[styles.summaryValue, { color: colors.success }]}>
-          {formatCurrency(stats.income)}
-        </Text>
-      </View>
-      
-      <View style={[styles.summaryCard, styles.expenseCard]}>
-        <Ionicons name="trending-down" size={24} color={colors.danger} />
-        <Text style={styles.summaryLabel}>总支出</Text>
-        <Text style={[styles.summaryValue, { color: colors.danger }]}>
-          {formatCurrency(stats.expense)}
-        </Text>
-      </View>
-      
-      <View style={[styles.summaryCard, styles.netCard]}>
-        <Ionicons 
-          name={stats.net >= 0 ? 'happy' : 'sad'} 
-          size={24} 
-          color={stats.net >= 0 ? colors.success : colors.danger} 
-        />
-        <Text style={styles.summaryLabel}>净收支</Text>
-        <Text style={[styles.summaryValue, { color: stats.net >= 0 ? colors.success : colors.danger }]}>
-          {stats.net >= 0 ? '+' : ''}{formatCurrency(stats.net)}
-        </Text>
-      </View>
-    </View>
-  );
-
-  const renderChartTypeSelector = () => (
-    <View style={styles.chartTypeSelector}>
-      {(['pie', 'line', 'bar'] as ChartType[]).map(type => (
-        <TouchableOpacity
-          key={type}
-          style={[
-            styles.chartTypeButton,
-            chartType === type && styles.chartTypeButtonActive
-          ]}
-          onPress={() => setChartType(type)}
-        >
-          <Ionicons
-            name={type === 'pie' ? 'pie-chart' : type === 'line' ? 'analytics' : 'bar-chart'}
-            size={20}
-            color={chartType === type ? colors.primary : colors.text.secondary.light}
-          />
-        </TouchableOpacity>
-      ))}
-    </View>
-  );
-
-  const renderBreakdownTypeSelector = () => (
-    <View style={styles.breakdownTypeSelector}>
-      <TouchableOpacity
-        style={[
-          styles.breakdownTypeButton,
-          breakdownType === 'expense' && styles.breakdownTypeButtonActive
-        ]}
-        onPress={() => setBreakdownType('expense')}
-      >
-        <Text style={[
-          styles.breakdownTypeText,
-          breakdownType === 'expense' && styles.breakdownTypeTextActive
-        ]}>
-          支出分析
-        </Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={[
-          styles.breakdownTypeButton,
-          breakdownType === 'income' && styles.breakdownTypeButtonActive
-        ]}
-        onPress={() => setBreakdownType('income')}
-      >
-        <Text style={[
-          styles.breakdownTypeText,
-          breakdownType === 'income' && styles.breakdownTypeTextActive
-        ]}>
-          收入分析
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
-
-  const renderChart = () => {
-    if (chartType === 'pie') {
-      if (categoryBreakdown.length === 0) {
-        return (
-          <View style={styles.emptyChart}>
-            <Ionicons name="pie-chart-outline" size={48} color={colors.text.secondary.light} />
-            <Text style={styles.emptyText}>暂无数据</Text>
-          </View>
-        );
-      }
-      return (
-        <PieChart
-          data={pieData}
-          width={screenWidth - spacing.md * 2}
-          height={220}
-          chartConfig={chartConfig}
-          accessor="amount"
-          backgroundColor="transparent"
-          paddingLeft="15"
-          absolute
-        />
-      );
     }
+    const total = breakdownType === 'expense' ? expense : income;
+    const all: CategoryStat[] = [...map.values()]
+      .map(v => {
+        const live = categoryMap.get(v.categoryId);
+        const sample = transactions.find(t => t.categoryId === v.categoryId);
+        return {
+          categoryId: v.categoryId,
+          categoryName: live?.name ?? sample?.categoryName ?? '历史分类',
+          categoryIcon: live?.icon ?? sample?.categoryIcon ?? '🕘',
+          amount: v.amount,
+          count: v.count,
+        };
+      })
+      .sort((a, b) => b.amount - a.amount);
 
-    if (chartType === 'line') {
-      if (monthlyTrend.length === 0) {
-        return (
-          <View style={styles.emptyChart}>
-            <Ionicons name="analytics-outline" size={48} color={colors.text.secondary.light} />
-            <Text style={styles.emptyText}>暂无数据</Text>
-          </View>
-        );
+    const TOP = 8;
+    let breakdown: CategoryStat[] = all;
+    let others: CategoryStat | null = null;
+    if (all.length > TOP) {
+      breakdown = all.slice(0, TOP);
+      const restAmount = all.slice(TOP).reduce((s, x) => s + x.amount, 0);
+      const restCount = all.slice(TOP).reduce((s, x) => s + x.count, 0);
+      others = { categoryId: '__others__', categoryName: `其他 ${all.length - TOP} 类`, categoryIcon: '···', amount: restAmount, count: restCount };
+    }
+    return { stats: { income, expense, net: income - expense, days: dates.size }, breakdown, others };
+  }, [transactions, range, breakdownType, categoryMap]);
+
+  // 趋势：日/周粒度按天，年粒度按月
+  const trend = useMemo(() => {
+    if (timeRange === 'year') {
+      const y = new Date().getFullYear();
+      return eachMonthOfInterval({ start: new Date(y, 0, 1), end: new Date(y, 11, 31) }).map(m => {
+        const ms = startOfMonth(m).getTime();
+        const me = endOfMonth(m).getTime();
+        let income = 0, expense = 0;
+        for (const t of transactions) {
+          if (t.date >= ms && t.date <= me) {
+            if (t.type === 'income') income += t.amount;
+            else expense += t.amount;
+          }
+        }
+        return { label: `${m.getMonth() + 1}月`, income, expense };
+      });
+    }
+    const days = eachDayOfInterval({ start: new Date(range.start), end: new Date(range.end) });
+    const step = days.length > 31 ? Math.ceil(days.length / 31) : 1;
+    const cells: { label: string; income: number; expense: number }[] = [];
+    for (let i = 0; i < days.length; i += step) {
+      const slice = days.slice(i, i + step);
+      const s = startOfDay(slice[0]).getTime();
+      const e = endOfDay(slice[slice.length - 1]).getTime();
+      let income = 0, expense = 0;
+      for (const t of transactions) {
+        if (t.date >= s && t.date <= e) {
+          if (t.type === 'income') income += t.amount;
+          else expense += t.amount;
+        }
       }
-      return (
-        <LineChart
-          data={lineData}
-          width={screenWidth - spacing.md * 2}
-          height={220}
-          chartConfig={chartConfig}
-          bezier
-          style={styles.chart}
-        />
-      );
+      cells.push({ label: slice.length > 1 ? `${format(slice[0], 'M.d')}-${format(slice[slice.length-1], 'd')}` : format(slice[0], 'd'), income, expense });
     }
+    return cells;
+  }, [transactions, range, timeRange]);
 
-    if (monthlyTrend.length === 0) {
-      return (
-        <View style={styles.emptyChart}>
-          <Ionicons name="bar-chart-outline" size={48} color={colors.text.secondary.light} />
-          <Text style={styles.emptyText}>暂无数据</Text>
-        </View>
-      );
+  // 消费日历（本月）
+  const [calendarMonth, setCalendarMonth] = useState(() => startOfMonth(new Date()));
+  const calendarData = useMemo(() => {
+    const map = new Map<string, { expense: number; count: number }>();
+    const ms = startOfMonth(calendarMonth).getTime();
+    const me = endOfMonth(calendarMonth).getTime();
+    for (const t of transactions) {
+      if (t.type !== 'expense' || t.date < ms || t.date > me) continue;
+      const key = format(t.date, 'yyyy-MM-dd');
+      const cur = map.get(key) ?? { expense: 0, count: 0 };
+      cur.expense += t.amount;
+      cur.count += 1;
+      map.set(key, cur);
     }
+    return map;
+  }, [transactions, calendarMonth]);
 
-    return (
-      <BarChart
-        data={{
-          labels: barData.labels,
-          datasets: [{ data: barData.datasets[0].data }]
-        }}
-        width={screenWidth - spacing.md * 2}
-        height={220}
-        chartConfig={chartConfig}
-        style={styles.chart}
-        yAxisLabel="¥"
-        yAxisSuffix=""
-        showValuesOnTopOfBars
-      />
-    );
-  };
+  const [selectedDay, setSelectedDay] = useState<Date>(new Date());
+  const selectedDayTx = useMemo(() => {
+    const s = startOfDay(selectedDay).getTime();
+    const e = endOfDay(selectedDay).getTime();
+    return transactions.filter(t => t.date >= s && t.date <= e).sort((a, b) => b.date - a.date);
+  }, [transactions, selectedDay]);
 
-  const renderCategoryBreakdown = () => (
-    <View style={styles.categorySection}>
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>分类明细</Text>
-        {renderBreakdownTypeSelector()}
-      </View>
-      {categoryBreakdown.slice(0, 8).map((item, index) => (
-        <TouchableOpacity key={item.categoryId} style={styles.categoryItem}>
-          <View style={styles.categoryLeft}>
-            <Text style={styles.categoryIcon}>{item.categoryIcon}</Text>
-            <View>
-              <Text style={styles.categoryName}>{item.categoryName}</Text>
-              <Text style={styles.categoryCount}>{item.count}笔</Text>
-            </View>
-          </View>
-          <View style={styles.categoryRight}>
-            <Text style={styles.categoryAmount}>{formatCurrency(item.amount)}</Text>
-            <View style={styles.categoryBar}>
-              <View 
-                style={[
-                  styles.categoryBarFill, 
-                  { 
-                    width: `${calculatePercentage(item.amount, breakdownType === 'expense' ? stats.expense : stats.income)}%`,
-                    backgroundColor: pieColors[index % pieColors.length]
-                  }
-                ]} 
-              />
-            </View>
-          </View>
-        </TouchableOpacity>
-      ))}
-    </View>
-  );
+  const calendarCells = useMemo(() => {
+    const start = startOfMonth(calendarMonth);
+    const end = endOfMonth(start);
+    const leading = getDay(start) === 0 ? 6 : getDay(start) - 1;
+    const cells: (Date | null)[] = Array.from({ length: leading }, () => null);
+    cells.push(...eachDayOfInterval({ start, end }));
+    return cells;
+  }, [calendarMonth]);
 
-  const renderYearlySummary = () => {
-    if (timeRange !== 'year' || !yearlyData) return null;
-    
-    return (
-      <View style={styles.yearlySummary}>
-        <Text style={styles.sectionTitle}>年度总结</Text>
-        <View style={styles.yearlyCard}>
-          <Ionicons name="trophy" size={32} color={colors.warning} />
-          <Text style={styles.yearlyTitle}>最大支出类别</Text>
-          {yearlyData.topCategory ? (
-            <>
-              <Text style={styles.yearlyValue}>{yearlyData.topCategory.name}</Text>
-              <Text style={styles.yearlyDetail}>
-                支出 {formatCurrency(yearlyData.topCategory.amount)}，
-                占总支出的 {yearlyData.topCategory.percentage}%
-              </Text>
-            </>
-          ) : (
-            <Text style={styles.yearlyValue}>暂无数据</Text>
-          )}
-        </View>
-      </View>
-    );
-  };
+  const maxDayExpense = useMemo(() => Math.max(1, ...[...calendarData.values()].map(v => v.expense)), [calendarData]);
+
+  const onCategoryPress = useCallback((item: CategoryStat) => {
+    if (item.categoryId === '__others__') return;
+    router.push({ pathname: '/(tabs)/records', params: { categoryId: item.categoryId } });
+  }, [router]);
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
-      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
-        {renderTimeRangeSelector()}
-        {renderSummaryCards()}
-        
-        <View style={styles.chartSection}>
-          <View style={styles.chartHeader}>
-            <Text style={styles.sectionTitle}>收支分析</Text>
-            {renderChartTypeSelector()}
-          </View>
-          {renderChart()}
+    <SafeAreaView style={[styles.container, { backgroundColor: c.bg }]} edges={['top']}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* 时间范围 */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
+          {(Object.keys(RANGE_LABEL) as TimeRange[]).map(r => (
+            <View key={r} style={{ marginRight: spacing.sm }}>
+              <Chip
+                label={r === 'custom' && timeRange === 'custom' ? `${format(customStart, 'M.d')}~${format(customEnd, 'M.d')}` : RANGE_LABEL[r]}
+                active={timeRange === r}
+                onPress={() => (r === 'custom' ? setShowPicker(true) : setTimeRange(r))}
+              />
+            </View>
+          ))}
+        </ScrollView>
+
+        {/* 概览 */}
+        <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
+          <StatCard label="收入" value={`+${formatCurrency(stats.income)}`} tone="income" icon="arrow-down" />
+          <StatCard label="支出" value={`−${formatCurrency(stats.expense)}`} tone="expense" icon="arrow-up" />
+          <StatCard
+            label="结余"
+            value={formatCurrency(stats.net)}
+            tone={stats.net >= 0 ? 'income' : 'expense'}
+            icon={stats.net >= 0 ? 'trending-up' : 'trending-down'}
+          />
         </View>
-        
-        {renderCategoryBreakdown()}
-        {renderYearlySummary()}
+
+        {stats.days > 2 && <Card style={{ marginTop: spacing.md }}>
+          <SectionHeader title="收支趋势" />
+          {stats.income === 0 && stats.expense === 0 ? (
+            <Text style={{ fontSize: fontSize.sm, color: c.textTertiary, textAlign: 'center', paddingVertical: spacing.lg }}>
+              这个时间段还没有收支记录
+            </Text>
+          ) : (
+            <TrendChart data={trend} />
+          )}
+        </Card>}
+
+        {/* 分类明细（categoryId 口径，可点击跳转） */}
+        <Card style={{ marginTop: spacing.md }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
+            <Text style={{ fontSize: fontSize.md, fontWeight: fontWeight.semibold, color: c.text }}>分类明细</Text>
+            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+              <Chip label="支出" active={breakdownType === 'expense'} onPress={() => setBreakdownType('expense')} />
+              <Chip label="收入" active={breakdownType === 'income'} onPress={() => setBreakdownType('income')} />
+            </View>
+          </View>
+          {breakdown.length === 0 ? (
+            <Text style={{ fontSize: fontSize.sm, color: c.textTertiary, textAlign: 'center', paddingVertical: spacing.lg }}>
+              暂无{breakdownType === 'expense' ? '支出' : '收入'}记录
+            </Text>
+          ) : (
+            <>
+              <CategoryBars items={breakdown} total={breakdownType === 'expense' ? stats.expense : stats.income} onPress={onCategoryPress} />
+              {others ? (
+                <CategoryBars items={[others]} total={breakdownType === 'expense' ? stats.expense : stats.income} />
+              ) : null}
+              {breakdown.length > 0 ? (
+                <Text style={{ fontSize: fontSize.xs, color: c.textTertiary, marginTop: spacing.xs }}>
+                  点击分类可查看对应账单
+                </Text>
+              ) : null}
+            </>
+          )}
+        </Card>
+
+        {stats.days <= 2 && <Text style={{ color: c.textSecondary, marginTop: spacing.md }}>
+          {stats.days ? `所选时段有 ${stats.days} 天记过账` : '所选时段暂无账单'}
+        </Text>}
+
+        {/* 消费日历（从首页迁移至此，低频功能降级） */}
+        <Card style={{ marginTop: spacing.md }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: fontSize.md, fontWeight: fontWeight.semibold, color: c.text }}>消费日历</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+              <Ionicons name="chevron-back" size={17} color={c.textSecondary} onPress={() => setCalendarMonth(m => new Date(m.getFullYear(), m.getMonth() - 1, 1))} />
+              <Text style={{ fontSize: fontSize.sm, color: c.textSecondary }}>{format(calendarMonth, 'yyyy年M月', { locale: zhCN })}</Text>
+              <Ionicons name="chevron-forward" size={17} color={c.textSecondary} onPress={() => setCalendarMonth(m => new Date(m.getFullYear(), m.getMonth() + 1, 1))} />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', marginTop: spacing.sm }}>
+            {['一', '二', '三', '四', '五', '六', '日'].map(d => (
+              <Text key={d} style={{ flex: 1, textAlign: 'center', fontSize: fontSize.xs, color: c.textTertiary }}>{d}</Text>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+            {calendarCells.map((d, i) => {
+              if (!d) return <View key={`e${i}`} style={styles.calCell} />;
+              const key = format(d, 'yyyy-MM-dd');
+              const dayData = calendarData.get(key);
+              const selected = isSameDay(d, selectedDay);
+              return (
+                <TouchableOpacity
+                  key={key}
+                  style={[
+                    styles.calCell,
+                    selected && { backgroundColor: c.primary },
+                    !selected && isToday(d) && { borderWidth: 1.5, borderColor: c.primary },
+                  ]}
+                  onPress={() => setSelectedDay(d)}
+                >
+                  <Text style={{ fontSize: fontSize.xs, color: selected ? c.onPrimary : c.text }}>{format(d, 'd')}</Text>
+                  {dayData ? (
+                    <View
+                      style={{
+                        width: 5, height: 5, borderRadius: 3, marginTop: 2,
+                        backgroundColor: selected ? c.onPrimary : c.expense,
+                        opacity: selected ? 1 : 0.25 + (dayData.expense / maxDayExpense) * 0.75,
+                      }}
+                    />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <View style={{ borderTopWidth: 1, borderTopColor: c.border, marginTop: spacing.sm, paddingTop: spacing.sm }}>
+            <Text style={{ fontSize: fontSize.sm, color: c.textSecondary, marginBottom: 4 }}>
+              {format(selectedDay, 'M月d日 EEEE', { locale: zhCN })} · {selectedDayTx.length} 笔
+            </Text>
+            {selectedDayTx.length === 0 ? (
+              <Text style={{ fontSize: fontSize.sm, color: c.textTertiary }}>这一天没有账单</Text>
+            ) : (
+              selectedDayTx.slice(0, 5).map(t => (
+                <View key={t.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                  <Text style={{ fontSize: fontSize.sm, color: c.textSecondary }}>
+                    {categoryMap.get(t.categoryId)?.icon ?? t.categoryIcon} {categoryMap.get(t.categoryId)?.name ?? t.categoryName}
+                    {t.note ? ` · ${t.note}` : ''}
+                  </Text>
+                  <Text style={{ fontSize: fontSize.sm, fontWeight: fontWeight.medium, color: c.text, fontVariant: ['tabular-nums'] }}>
+                    {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+        </Card>
       </ScrollView>
 
-      <Modal
-        visible={showDatePicker}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setShowDatePicker(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.datePickerContent}>
-            <Text style={styles.datePickerTitle}>选择日期</Text>
-            
-            <View style={styles.datePickerModeSelector}>
-              <TouchableOpacity
-                style={[styles.datePickerModeButton, datePickerMode === 'month' && styles.datePickerModeButtonActive]}
-                onPress={() => setDatePickerMode('month')}
-              >
-                <Text style={[styles.datePickerModeText, datePickerMode === 'month' && styles.datePickerModeTextActive]}>
-                  按月选择
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.datePickerModeButton, datePickerMode === 'day' && styles.datePickerModeButtonActive]}
-                onPress={() => setDatePickerMode('day')}
-              >
-                <Text style={[styles.datePickerModeText, datePickerMode === 'day' && styles.datePickerModeTextActive]}>
-                  按日选择
-                </Text>
-              </TouchableOpacity>
-            </View>
-            
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.datePickerLabel}>选择年份</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.yearScroll}>
-                {Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - 5 + i).map(year => (
-                  <TouchableOpacity
-                    key={year}
-                    style={[styles.yearChip, selectedYear === year && styles.yearChipActive]}
-                    onPress={() => setSelectedYear(year)}
-                  >
-                    <Text style={[styles.yearChipText, selectedYear === year && styles.yearChipTextActive]}>
-                      {year}年
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-              
-              <Text style={styles.datePickerLabel}>选择月份</Text>
-              <View style={styles.monthGrid}>
-                {Array.from({ length: 12 }, (_, i) => i).map(month => (
-                  <TouchableOpacity
-                    key={month}
-                    style={[styles.monthChip, selectedMonth === month && styles.monthChipActive]}
-                    onPress={() => setSelectedMonth(month)}
-                  >
-                    <Text style={[styles.monthChipText, selectedMonth === month && styles.monthChipTextActive]}>
-                      {month + 1}月
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              
-              {datePickerMode === 'day' && (
-                <>
-                  <Text style={styles.datePickerLabel}>选择日期</Text>
-                  <View style={styles.dayGrid}>
-                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                      <TouchableOpacity
-                        key={day}
-                        style={[styles.dayChip, selectedDay === day && styles.dayChipActive]}
-                        onPress={() => setSelectedDay(day)}
-                      >
-                        <Text style={[styles.dayChipText, selectedDay === day && styles.dayChipTextActive]}>
-                          {day}日
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </>
-              )}
-            </ScrollView>
-            
-            <Text style={styles.datePickerHint}>
-              {datePickerMode === 'month' 
-                ? `已选择: ${selectedYear}年${selectedMonth + 1}月`
-                : `已选择: ${selectedYear}年${selectedMonth + 1}月${selectedDay}日`
-              }
-            </Text>
-            
-            <View style={styles.datePickerButtons}>
-              <TouchableOpacity
-                style={[styles.datePickerButton, styles.datePickerButtonCancel]}
-                onPress={() => setShowDatePicker(false)}
-              >
-                <Text style={styles.datePickerButtonCancelText}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.datePickerButton, styles.datePickerButtonConfirm]}
-                onPress={() => {
-                  let startDate: Date, endDate: Date;
-                  if (datePickerMode === 'month') {
-                    startDate = new Date(selectedYear, selectedMonth, 1);
-                    endDate = new Date(selectedYear, selectedMonth + 1, 0, 23, 59, 59, 999);
-                  } else {
-                    startDate = new Date(selectedYear, selectedMonth, selectedDay, 0, 0, 0, 0);
-                    endDate = new Date(selectedYear, selectedMonth, selectedDay, 23, 59, 59, 999);
-                  }
-                  setCustomStartDate(startDate);
-                  setCustomEndDate(endDate);
-                  setTimeRange('custom');
-                  setShowDatePicker(false);
-                }}
-              >
-                <Text style={styles.datePickerButtonConfirmText}>确定</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
+      <DatePickerSheet
+        visible={showPicker}
+        title="选择开始日期"
+        initial={customStart}
+        onClose={() => setShowPicker(false)}
+        onConfirm={r => {
+          const d = new Date(r.year, r.month, r.day);
+          setCustomStart(d);
+          if (d > customEnd) setCustomEnd(d);
+          // 选完开始后紧接着选结束
+          setShowPicker(false);
+          setTimeout(() => setShowPickerEnd(true), 220);
+        }}
+      />
+      <DatePickerSheet
+        visible={showPickerEnd}
+        title="选择结束日期"
+        initial={customEnd}
+        onClose={() => { setShowPickerEnd(false); }}
+        onConfirm={r => {
+          const d = new Date(r.year, r.month, r.day);
+          const start = customStart;
+          setCustomEnd(d < start ? start : d);
+          setCustomStart(d < start ? d : start);
+          setTimeRange('custom');
+          setShowPickerEnd(false);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -556,380 +338,16 @@ export default function StatisticsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background.light
   },
-  scrollView: {
-    flex: 1
-  },
-  scrollContent: {
-    padding: spacing.md
-  },
-  timeRangeSelector: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.lg,
-    padding: spacing.xs,
-    marginBottom: spacing.md
-  },
-  timeRangeButton: {
-    flex: 1,
-    paddingVertical: spacing.sm,
-    alignItems: 'center',
-    borderRadius: borderRadius.md
-  },
-  timeRangeButtonActive: {
-    backgroundColor: colors.primary
-  },
-  timeRangeText: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light,
-    fontWeight: fontWeight.medium
-  },
-  timeRangeTextActive: {
-    color: '#FFFFFF'
-  },
-  summaryContainer: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginBottom: spacing.lg
-  },
-  summaryCard: {
-    flex: 1,
-    backgroundColor: colors.card.light,
-    borderRadius: borderRadius.lg,
+  content: {
     padding: spacing.md,
+    paddingBottom: spacing.xl,
+  },
+  calCell: {
+    width: `${100 / 7}%` as any,
+    aspectRatio: 1.3,
     alignItems: 'center',
-    ...shadows.sm
-  },
-  incomeCard: {
-    borderLeftWidth: 3,
-    borderLeftColor: colors.success
-  },
-  expenseCard: {
-    borderLeftWidth: 3,
-    borderLeftColor: colors.danger
-  },
-  netCard: {
-    borderLeftWidth: 3,
-    borderLeftColor: colors.primary
-  },
-  summaryLabel: {
-    fontSize: fontSize.xs,
-    color: colors.text.secondary.light,
-    marginTop: spacing.xs
-  },
-  summaryValue: {
-    fontSize: fontSize.lg,
-    fontWeight: fontWeight.bold,
-    marginTop: spacing.xs
-  },
-  chartSection: {
-    backgroundColor: colors.card.light,
-    borderRadius: borderRadius.lg,
-    padding: spacing.md,
-    marginBottom: spacing.lg,
-    ...shadows.sm
-  },
-  chartHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.md
-  },
-  sectionTitle: {
-    fontSize: fontSize.lg,
-    fontWeight: fontWeight.semibold,
-    color: colors.text.primary.light
-  },
-  chartTypeSelector: {
-    flexDirection: 'row',
-    gap: spacing.xs
-  },
-  chartTypeButton: {
-    padding: spacing.sm,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.surface.light
-  },
-  chartTypeButtonActive: {
-    backgroundColor: colors.primaryLight + '20'
-  },
-  chart: {
-    borderRadius: borderRadius.lg
-  },
-  emptyChart: {
-    height: 220,
     justifyContent: 'center',
-    alignItems: 'center'
+    borderRadius: radius.sm,
   },
-  emptyText: {
-    fontSize: fontSize.md,
-    color: colors.text.secondary.light,
-    marginTop: spacing.sm
-  },
-  categorySection: {
-    backgroundColor: colors.card.light,
-    borderRadius: borderRadius.lg,
-    padding: spacing.md,
-    marginBottom: spacing.lg,
-    ...shadows.sm
-  },
-  categoryItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.light
-  },
-  categoryLeft: {
-    flexDirection: 'row',
-    alignItems: 'center'
-  },
-  categoryIcon: {
-    fontSize: 24,
-    marginRight: spacing.sm
-  },
-  categoryName: {
-    fontSize: fontSize.md,
-    color: colors.text.primary.light,
-    fontWeight: fontWeight.medium
-  },
-  categoryCount: {
-    fontSize: fontSize.xs,
-    color: colors.text.secondary.light
-  },
-  categoryRight: {
-    alignItems: 'flex-end'
-  },
-  categoryAmount: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.semibold,
-    color: colors.text.primary.light
-  },
-  categoryBar: {
-    width: 80,
-    height: 4,
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.full,
-    marginTop: spacing.xs,
-    overflow: 'hidden'
-  },
-  categoryBarFill: {
-    height: '100%',
-    borderRadius: borderRadius.full
-  },
-  yearlySummary: {
-    marginBottom: spacing.lg
-  },
-  yearlyCard: {
-    backgroundColor: colors.card.light,
-    borderRadius: borderRadius.lg,
-    padding: spacing.lg,
-    alignItems: 'center',
-    ...shadows.sm
-  },
-  yearlyTitle: {
-    fontSize: fontSize.md,
-    color: colors.text.secondary.light,
-    marginTop: spacing.sm
-  },
-  yearlyValue: {
-    fontSize: fontSize.xl,
-    fontWeight: fontWeight.bold,
-    color: colors.text.primary.light,
-    marginTop: spacing.xs
-  },
-  yearlyDetail: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light,
-    marginTop: spacing.xs,
-    textAlign: 'center'
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.md
-  },
-  breakdownTypeSelector: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.md,
-    padding: 2
-  },
-  breakdownTypeButton: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    borderRadius: borderRadius.sm
-  },
-  breakdownTypeButtonActive: {
-    backgroundColor: colors.primary
-  },
-  breakdownTypeText: {
-    fontSize: fontSize.xs,
-    color: colors.text.secondary.light
-  },
-  breakdownTypeTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.medium
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center'
-  },
-  datePickerContent: {
-    backgroundColor: colors.card.light,
-    borderRadius: borderRadius.xl,
-    padding: spacing.lg,
-    width: '90%',
-    maxWidth: 400,
-    maxHeight: '80%'
-  },
-  datePickerTitle: {
-    fontSize: fontSize.xl,
-    fontWeight: fontWeight.semibold,
-    color: colors.text.primary.light,
-    textAlign: 'center',
-    marginBottom: spacing.lg
-  },
-  datePickerLabel: {
-    fontSize: fontSize.sm,
-    fontWeight: fontWeight.medium,
-    color: colors.text.secondary.light,
-    marginBottom: spacing.sm
-  },
-  yearScroll: {
-    marginBottom: spacing.md
-  },
-  yearChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.lg,
-    backgroundColor: colors.surface.light,
-    marginRight: spacing.xs
-  },
-  yearChipActive: {
-    backgroundColor: colors.primary
-  },
-  yearChipText: {
-    fontSize: fontSize.md,
-    color: colors.text.primary.light
-  },
-  yearChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.semibold
-  },
-  monthGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    justifyContent: 'center'
-  },
-  monthChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.lg,
-    backgroundColor: colors.surface.light,
-    minWidth: 60,
-    alignItems: 'center'
-  },
-  monthChipActive: {
-    backgroundColor: colors.primary
-  },
-  monthChipText: {
-    fontSize: fontSize.md,
-    color: colors.text.primary.light
-  },
-  monthChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.semibold
-  },
-  datePickerModeSelector: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.md,
-    padding: 2,
-    marginBottom: spacing.md
-  },
-  datePickerModeButton: {
-    flex: 1,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.sm,
-    alignItems: 'center'
-  },
-  datePickerModeButtonActive: {
-    backgroundColor: colors.primary
-  },
-  datePickerModeText: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light
-  },
-  datePickerModeTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.medium
-  },
-  dayGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-    justifyContent: 'center',
-    marginBottom: spacing.md
-  },
-  dayChip: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.surface.light,
-    minWidth: 45,
-    alignItems: 'center'
-  },
-  dayChipActive: {
-    backgroundColor: colors.primary
-  },
-  dayChipText: {
-    fontSize: fontSize.xs,
-    color: colors.text.primary.light
-  },
-  dayChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.semibold
-  },
-  datePickerHint: {
-    fontSize: fontSize.md,
-    color: colors.text.secondary.light,
-    textAlign: 'center',
-    marginVertical: spacing.md,
-    padding: spacing.md,
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.lg
-  },
-  datePickerButtons: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    marginTop: spacing.md
-  },
-  datePickerButton: {
-    flex: 1,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
-    alignItems: 'center'
-  },
-  datePickerButtonCancel: {
-    backgroundColor: colors.surface.light
-  },
-  datePickerButtonConfirm: {
-    backgroundColor: colors.primary
-  },
-  datePickerButtonCancelText: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: colors.text.primary.light
-  },
-  datePickerButtonConfirmText: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: '#FFFFFF'
-  }
 });

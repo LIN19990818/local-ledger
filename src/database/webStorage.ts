@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Transaction, Category, Account, Budget, Settings, QuickAmount } from '../types';
+import { Transaction, Category, Account, Budget, Settings, QuickAmount, TrackedEvent, EventLog } from '../types';
 import { format } from 'date-fns';
+import {validateAccountBalance} from '../utils/accountBalance';
 
 const STORAGE_KEYS = {
   TRANSACTIONS: 'ledger_transactions',
@@ -8,7 +9,9 @@ const STORAGE_KEYS = {
   ACCOUNT: 'ledger_account',
   BUDGETS: 'ledger_budgets',
   SETTINGS: 'ledger_settings',
-  QUICK_AMOUNTS: 'ledger_quick_amounts'
+  QUICK_AMOUNTS: 'ledger_quick_amounts',
+  TRACKED_EVENTS: 'ledger_tracked_events',
+  EVENT_LOGS: 'ledger_event_logs'
 };
 
 const generateId = (): string => {
@@ -53,7 +56,7 @@ export const initDatabase = async (): Promise<void> => {
   }
   
   const categoriesStr = await AsyncStorage.getItem(STORAGE_KEYS.CATEGORIES);
-  let existingCategories: Category[] = categoriesStr ? JSON.parse(categoriesStr) : [];
+  const existingCategories: Category[] = categoriesStr ? JSON.parse(categoriesStr) : [];
   
   const now = Date.now();
   let needsUpdate = false;
@@ -150,11 +153,18 @@ const getSettings = async (): Promise<Settings | null> => {
   
   const defaultSettings: Settings = {
     id: 'settings',
-    largeAmountThreshold: 1000,
-    warningThreshold: 100,
+    isAppLocked: false,
+    biometricEnabled: false,
+    pinCode: null,
+    operationPassword: null,
+    theme: 'system',
+    defaultCategories: true,
+    autoBackup: false,
+    backupPath: '',
+    lastBackupDate: null,
     streakDays: 0,
     lastRecordDate: null,
-    operationPassword: '',
+    unlockedThemes: [],
     createdAt: Date.now(),
     updatedAt: Date.now()
   };
@@ -244,6 +254,18 @@ export const TransactionRepository = {
     
     transactions.splice(index, 1);
     await saveTransactions(transactions);
+
+    // 事件关联安全策略：保留 event_log，仅清除对已删除交易的引用
+    const logs = await getEventLogs();
+    let logsDirty = false;
+    for (const l of logs) {
+      if (l.linkedTransactionId === id) {
+        l.linkedTransactionId = null;
+        logsDirty = true;
+      }
+    }
+    if (logsDirty) await saveEventLogs(logs);
+
     return true;
   },
   
@@ -315,8 +337,8 @@ export const TransactionRepository = {
     const d = new Date(date);
     const day = d.getDay();
     const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    const startOfWeek = new Date(d.getFullYear(), d.getMonth(), diff, 0, 0, 0, 0).getTime();
-    const endOfWeek = new Date(d.getFullYear(), d.getMonth(), diff + 6, 23, 59, 59, 999).getTime();
+    const startOfWeek = new Date(d.getFullYear(), d.getMonth(), diff).setHours(0, 0, 0, 0);
+    const endOfWeek = new Date(d.getFullYear(), d.getMonth(), diff + 6).setHours(23, 59, 59, 999);
     const transactions = await getTransactions();
     
     let income = 0;
@@ -354,6 +376,10 @@ export const TransactionRepository = {
   async getYearlyStats(year: number): Promise<{ income: number; expense: number; net: number }> {
     const startDate = new Date(year, 0, 1).getTime();
     const endDate = new Date(year, 11, 31, 23, 59, 59, 999).getTime();
+    return this.getCustomRangeStats(startDate, endDate);
+  },
+  
+  async getCustomRangeStats(startDate: number, endDate: number): Promise<{ income: number; expense: number; net: number }> {
     const transactions = await getTransactions();
     
     let income = 0;
@@ -370,25 +396,29 @@ export const TransactionRepository = {
   },
   
   async getCategoryBreakdown(startDate: number, endDate: number, type: 'income' | 'expense' = 'expense'): Promise<{ categoryId: string; categoryName: string; categoryIcon: string; amount: number; count: number }[]> {
-    const transactions = await getTransactions();
+    const [transactions, categories] = await Promise.all([getTransactions(), getCategories()]);
+    const categoryMap = new Map(categories.map(c => [c.id, c]));
+    // P0-1 修复：按 categoryId 分组；分类仍存在用当前名称，已删除用历史快照
     const breakdown: { [key: string]: { categoryId: string; categoryName: string; categoryIcon: string; amount: number; count: number } } = {};
-    
+
     for (const t of transactions) {
       if (t.date >= startDate && t.date <= endDate && t.type === type) {
-        if (!breakdown[t.categoryId]) {
-          breakdown[t.categoryId] = {
+        const key = t.categoryId;
+        const current = categoryMap.get(t.categoryId);
+        if (!breakdown[key]) {
+          breakdown[key] = {
             categoryId: t.categoryId,
-            categoryName: t.categoryName,
-            categoryIcon: t.categoryIcon,
+            categoryName: current?.name ?? t.categoryName,
+            categoryIcon: current?.icon ?? t.categoryIcon,
             amount: 0,
             count: 0
           };
         }
-        breakdown[t.categoryId].amount += t.amount;
-        breakdown[t.categoryId].count++;
+        breakdown[key].amount += t.amount;
+        breakdown[key].count++;
       }
     }
-    
+
     return Object.values(breakdown).sort((a, b) => b.amount - a.amount);
   },
   
@@ -446,9 +476,11 @@ export const CategoryRepository = {
     return categories.find(c => c.id === id) || null;
   },
   
-  async getAll(type?: 'income' | 'expense'): Promise<Category[]> {
+  async getAll(type?: 'income' | 'expense', options?: { includeHidden?: boolean }): Promise<Category[]> {
     let categories = await getCategories();
-    categories = categories.filter(c => c.isVisible);
+    if (!options?.includeHidden) {
+      categories = categories.filter(c => c.isVisible);
+    }
     if (type) {
       categories = categories.filter(c => c.type === type);
     }
@@ -483,6 +515,7 @@ export const AccountRepository = {
   },
   
   async update(updates: Partial<Account>): Promise<Account | null> {
+    if(updates.balance!==undefined)validateAccountBalance(updates.balance);
     const account = await getAccount();
     if (!account) return null;
     
@@ -507,6 +540,10 @@ export const BudgetRepository = {
   async getByMonth(month: string): Promise<Budget | null> {
     const budgets = await getBudgets();
     return budgets.find(b => b.month === month) || null;
+  },
+  
+  async getAll(): Promise<Budget[]> {
+    return getBudgets();
   },
   
   async update(id: string, updates: Partial<Budget>): Promise<Budget | null> {
@@ -591,7 +628,7 @@ export const QuickAmountRepository = {
   async getAll(): Promise<QuickAmount[]> {
     return getQuickAmounts();
   },
-  
+
   async create(quickAmount: Omit<QuickAmount, 'id'>): Promise<QuickAmount> {
     const quickAmounts = await getQuickAmounts();
     const id = generateId();
@@ -600,7 +637,7 @@ export const QuickAmountRepository = {
     await saveQuickAmounts(quickAmounts);
     return newQuickAmount;
   },
-  
+
   async delete(id: string): Promise<void> {
     const quickAmounts = await getQuickAmounts();
     const index = quickAmounts.findIndex(q => q.id === id);
@@ -611,15 +648,255 @@ export const QuickAmountRepository = {
   }
 };
 
+const getTrackedEvents = async (): Promise<TrackedEvent[]> => {
+  const str = await AsyncStorage.getItem(STORAGE_KEYS.TRACKED_EVENTS);
+  return str ? JSON.parse(str) : [];
+};
+
+const saveTrackedEvents = async (events: TrackedEvent[]) => {
+  await AsyncStorage.setItem(STORAGE_KEYS.TRACKED_EVENTS, JSON.stringify(events));
+};
+
+const getEventLogs = async (): Promise<EventLog[]> => {
+  const str = await AsyncStorage.getItem(STORAGE_KEYS.EVENT_LOGS);
+  return str ? JSON.parse(str) : [];
+};
+
+const saveEventLogs = async (logs: EventLog[]) => {
+  await AsyncStorage.setItem(STORAGE_KEYS.EVENT_LOGS, JSON.stringify(logs));
+};
+
+export const EventRepository = {
+  async create(event: Omit<TrackedEvent, 'id' | 'createdAt' | 'updatedAt'>): Promise<TrackedEvent> {
+    const events = await getTrackedEvents();
+    const now = Date.now();
+    const id = generateId();
+    const sortOrder = event.sortOrder ?? events.length;
+    const newEvent: TrackedEvent = { ...event, id, sortOrder, createdAt: now, updatedAt: now };
+    events.push(newEvent);
+    await saveTrackedEvents(events);
+    return newEvent;
+  },
+
+  async update(id: string, updates: Partial<TrackedEvent>): Promise<TrackedEvent | null> {
+    const events = await getTrackedEvents();
+    const index = events.findIndex(e => e.id === id);
+    if (index === -1) return null;
+
+    const now = Date.now();
+    events[index] = { ...events[index], ...updates, updatedAt: now };
+    await saveTrackedEvents(events);
+    return events[index];
+  },
+
+  async delete(id: string): Promise<boolean> {
+    const events = await getTrackedEvents();
+    const index = events.findIndex(e => e.id === id);
+    if (index === -1) return false;
+
+    events.splice(index, 1);
+    await saveTrackedEvents(events);
+
+    const logs = await getEventLogs();
+    const filteredLogs = logs.filter(l => l.eventId !== id);
+    await saveEventLogs(filteredLogs);
+    return true;
+  },
+
+  async getById(id: string): Promise<TrackedEvent | null> {
+    const events = await getTrackedEvents();
+    return events.find(e => e.id === id) || null;
+  },
+
+  async getAll(): Promise<TrackedEvent[]> {
+    const events = await getTrackedEvents();
+    return events.sort((a, b) => {
+      if ((a.sortOrder ?? 0) !== (b.sortOrder ?? 0)) {
+        return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+      }
+      return a.createdAt - b.createdAt;
+    });
+  },
+
+  async updateSortOrder(eventIds: string[]): Promise<void> {
+    const events = await getTrackedEvents();
+    const now = Date.now();
+
+    for (let i = 0; i < eventIds.length; i++) {
+      const index = events.findIndex(e => e.id === eventIds[i]);
+      if (index !== -1) {
+        events[index].sortOrder = i;
+        events[index].updatedAt = now;
+      }
+    }
+
+    await saveTrackedEvents(events);
+  }
+};
+
+export const EventLogRepository = {
+  async create(log: Omit<EventLog, 'id' | 'createdAt'>): Promise<EventLog> {
+    const logs = await getEventLogs();
+    const id = generateId();
+    const now = Date.now();
+    const newLog: EventLog = { ...log, id, createdAt: now };
+    logs.push(newLog);
+    await saveEventLogs(logs);
+    return newLog;
+  },
+
+  async delete(id: string): Promise<boolean> {
+    const logs = await getEventLogs();
+    const index = logs.findIndex(l => l.id === id);
+    if (index === -1) return false;
+    logs.splice(index, 1);
+    await saveEventLogs(logs);
+    return true;
+  },
+
+  async getById(id: string): Promise<EventLog | null> {
+    const logs = await getEventLogs();
+    return logs.find(l => l.id === id) || null;
+  },
+
+  async getByEventId(eventId: string): Promise<EventLog[]> {
+    const logs = await getEventLogs();
+    return logs.filter(l => l.eventId === eventId).sort((a, b) => b.occurredAt - a.occurredAt);
+  },
+
+  async getAll(): Promise<EventLog[]> {
+    const logs = await getEventLogs();
+    return logs.sort((a, b) => b.occurredAt - a.occurredAt);
+  },
+
+  async getLastLog(eventId: string): Promise<EventLog | null> {
+    const logs = await this.getByEventId(eventId);
+    return logs.length > 0 ? logs[0] : null;
+  },
+
+  async getLastLogs(eventIds: string[]): Promise<Record<string, EventLog | null>> {
+    const logs = await getEventLogs();
+    const latest: Record<string, EventLog | null> = {};
+    for (const id of eventIds) latest[id] = null;
+    for (const log of logs) {
+      if (latest.hasOwnProperty(log.eventId)) {
+        const current = latest[log.eventId];
+        if (!current || log.occurredAt >= current.occurredAt) {
+          latest[log.eventId] = log;
+        }
+      }
+    }
+    return latest;
+  },
+
+  async getDaysSinceLast(eventId: string): Promise<number | null> {
+    const lastLog = await this.getLastLog(eventId);
+    if (!lastLog) return null;
+    return Math.floor((Date.now() - lastLog.occurredAt) / 86400000);
+  },
+
+  async getEventStatus(eventId: string, suggestedIntervalDays: number | null): Promise<'overdue' | 'soon' | 'ok' | 'none'> {
+    if (!suggestedIntervalDays) {
+      const lastLog = await this.getLastLog(eventId);
+      return lastLog ? 'ok' : 'none';
+    }
+
+    const daysSince = await this.getDaysSinceLast(eventId);
+    if (daysSince === null) return 'none';
+    if (daysSince >= suggestedIntervalDays) return 'overdue';
+    if (daysSince >= suggestedIntervalDays * 0.8) return 'soon';
+    return 'ok';
+  },
+
+  async getStats(eventId: string): Promise<{ count: number; avgInterval: number; totalAmount: number }> {
+    const logs = await this.getByEventId(eventId);
+
+    if (logs.length === 0) {
+      return { count: 0, avgInterval: 0, totalAmount: 0 };
+    }
+
+    const count = logs.length;
+    const totalAmount = logs.reduce((sum, log) => sum + log.amount, 0);
+
+    let avgInterval = 0;
+    if (logs.length >= 2) {
+      const sorted = [...logs].sort((a, b) => a.occurredAt - b.occurredAt);
+      let totalDiff = 0;
+      for (let i = 1; i < sorted.length; i++) {
+        totalDiff += sorted[i].occurredAt - sorted[i - 1].occurredAt;
+      }
+      avgInterval = Math.floor(totalDiff / (sorted.length - 1) / 86400000);
+    }
+
+    return { count, avgInterval, totalAmount };
+  }
+};
+
+// ===== V2：备份恢复专用（保留原始 id/时间戳，整体写回；失败由 BackupService 回滚安全快照） =====
+const writeAccount = saveAccount;
+
+export const restoreFromBackup = async (
+  transactions: Transaction[],
+  categories: Category[],
+  budgets: Budget[],
+  quickAmounts: QuickAmount[],
+  trackedEvents: TrackedEvent[],
+  eventLogs: EventLog[],
+  account: Account | null,
+  settings: Partial<Settings> | null
+): Promise<void> => {
+  await saveTransactions(transactions);
+  await saveCategories(categories);
+  await saveBudgets(budgets);
+  await saveQuickAmounts(quickAmounts);
+  await saveTrackedEvents(trackedEvents);
+  await saveEventLogs(eventLogs);
+  if (account) await writeAccount(account);
+  if (settings) await updateSettings(settings);
+};
+
+export const mergeFromBackup = async (
+  transactions: Transaction[],
+  categories: Category[],
+  budgets: Budget[],
+  quickAmounts: QuickAmount[],
+  trackedEvents: TrackedEvent[],
+  eventLogs: EventLog[]
+): Promise<void> => {
+  const existingTx = await getTransactions();
+  const existingCat = await getCategories();
+  const existingBudgets = await getBudgets();
+  const existingQuick = await getQuickAmounts();
+  const existingEvents = await getTrackedEvents();
+  const existingLogs = await getEventLogs();
+
+  const byId = <T extends { id: string }>(arr: T[]) => new Set(arr.map(x => x.id));
+  const txIds = byId(existingTx);
+  const catIds = byId(existingCat);
+  const budgetMonths = new Set(existingBudgets.map(b => b.month));
+  const quickIds = byId(existingQuick);
+  const eventIds = byId(existingEvents);
+  const logIds = byId(existingLogs);
+
+  await saveTransactions([...existingTx, ...transactions.filter(t => !txIds.has(t.id))]);
+  await saveCategories([...existingCat, ...categories.filter(c => !catIds.has(c.id))]);
+  await saveBudgets([...existingBudgets, ...budgets.filter(b => !budgetMonths.has(b.month))]);
+  await saveQuickAmounts([...existingQuick, ...quickAmounts.filter(q => !quickIds.has(q.id))]);
+  await saveTrackedEvents([...existingEvents, ...trackedEvents.filter(e => !eventIds.has(e.id))]);
+  await saveEventLogs([...existingLogs, ...eventLogs.filter(l => !logIds.has(l.id))]);
+};
+
 export const clearAllData = async (): Promise<void> => {
   await AsyncStorage.multiRemove([
     STORAGE_KEYS.TRANSACTIONS,
     STORAGE_KEYS.CATEGORIES,
     STORAGE_KEYS.BUDGETS,
     STORAGE_KEYS.SETTINGS,
-    STORAGE_KEYS.QUICK_AMOUNTS
+    STORAGE_KEYS.QUICK_AMOUNTS,
+    STORAGE_KEYS.TRACKED_EVENTS,
+    STORAGE_KEYS.EVENT_LOGS
   ]);
-  
+
   const accountStr = await AsyncStorage.getItem(STORAGE_KEYS.ACCOUNT);
   if (accountStr) {
     const account = JSON.parse(accountStr);

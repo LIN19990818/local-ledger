@@ -1,5 +1,6 @@
-import { format, startOfDay, endOfDay, startOfMonth, endOfMonth, startOfYear, endOfYear, subDays, subMonths, isAfter, isBefore, differenceInDays } from 'date-fns';
+import { format, startOfDay, endOfDay, startOfMonth, endOfMonth, startOfYear, endOfYear, startOfWeek, endOfWeek, subDays, subMonths, isAfter, isBefore, differenceInDays } from 'date-fns';
 import { Platform, Alert as RNAlert } from 'react-native';
+import { logger } from './logger';
 
 interface AlertButton {
   text: string;
@@ -21,14 +22,14 @@ export const showAlert = (
       const result = window.confirm(fullMessage);
       
       if (result && confirmBtn?.onPress) {
-        Promise.resolve(confirmBtn.onPress()).catch(console.error);
+        Promise.resolve(confirmBtn.onPress()).catch(error => logger.error('showAlert 回调执行失败:', error as Error));
       } else if (!result && cancelBtn?.onPress) {
-        Promise.resolve(cancelBtn.onPress()).catch(console.error);
+        Promise.resolve(cancelBtn.onPress()).catch(error => logger.error('showAlert 回调执行失败:', error as Error));
       }
     } else {
       window.alert(message ? `${title}\n\n${message}` : title);
       if (buttons && buttons[0]?.onPress) {
-        Promise.resolve(buttons[0].onPress()).catch(console.error);
+        Promise.resolve(buttons[0].onPress()).catch(error => logger.error('showAlert 回调执行失败:', error as Error));
       }
     }
   } else {
@@ -37,7 +38,8 @@ export const showAlert = (
 };
 
 export const formatCurrency = (amount: number): string => {
-  return `¥${amount.toFixed(2)}`;
+  const sign = amount < 0 ? '-' : '';
+  return `${sign}¥${Math.abs(amount).toFixed(2)}`;
 };
 
 export const formatDate = (date: number | Date, formatStr: string = 'yyyy-MM-dd'): string => {
@@ -94,6 +96,38 @@ export const suggestCategoryFromText = (text: string): string | null => {
   return null;
 };
 
+export const suggestCategoryFromTextAsync = async (
+  text: string,
+  amount: number,
+  type: 'income' | 'expense'
+): Promise<{ categoryId: string | null; confidence: number; reasons: string[] }> => {
+  try {
+    const { SmartCategoryService } = await import('../services/SmartCategoryService');
+    return await SmartCategoryService.suggestCategory(text, amount, type);
+  } catch (error) {
+    logger.error('智能分类建议失败:', error as Error);
+    const fallbackId = suggestCategoryFromText(text);
+    return {
+      categoryId: fallbackId,
+      confidence: fallbackId ? 0.5 : 0,
+      reasons: fallbackId ? ['基础关键词匹配'] : ['无法推断分类']
+    };
+  }
+};
+
+export const learnCategoryFromUserChoice = async (
+  text: string,
+  categoryId: string,
+  type: 'income' | 'expense'
+): Promise<void> => {
+  try {
+    const { SmartCategoryService } = await import('../services/SmartCategoryService');
+    await SmartCategoryService.learnFromUserChoice(text, categoryId, type);
+  } catch (error) {
+    logger.error('学习用户选择失败:', error as Error);
+  }
+};
+
 export const getDateRange = (type: 'day' | 'week' | 'month' | 'year' | 'custom', customStart?: number, customEnd?: number): { start: number; end: number } => {
   const now = new Date();
   
@@ -105,8 +139,8 @@ export const getDateRange = (type: 'day' | 'week' | 'month' | 'year' | 'custom',
       };
     case 'week':
       return {
-        start: startOfDay(subDays(now, 7)).getTime(),
-        end: endOfDay(now).getTime()
+        start: startOfWeek(now, { weekStartsOn: 1 }).getTime(),
+        end: endOfWeek(now, { weekStartsOn: 1 }).getTime()
       };
     case 'month':
       return {
@@ -124,10 +158,6 @@ export const getDateRange = (type: 'day' | 'week' | 'month' | 'year' | 'custom',
         end: customEnd || endOfDay(now).getTime()
       };
   }
-};
-
-export const getYesterdayBalance = async (): Promise<number> => {
-  return 0;
 };
 
 export const calculatePercentage = (value: number, total: number): number => {
@@ -175,7 +205,7 @@ export const parseCSV = (csvContent: string): Array<{
   });
 };
 
-export const validateAmount = (amount: number, balance: number, type: 'income' | 'expense'): { valid: boolean; message?: string } => {
+export const validateAmount = (amount: number, balance: number, type: 'income' | 'expense'): { valid: boolean; message?: string; warning?: string } => {
   if (amount <= 0) {
     return { valid: false, message: '金额必须大于0' };
   }
@@ -185,7 +215,10 @@ export const validateAmount = (amount: number, balance: number, type: 'income' |
   }
   
   if (type === 'expense' && amount > balance) {
-    return { valid: false, message: '余额不足，无法完成支出' };
+    return { 
+      valid: true, 
+      warning: `支出 ¥${amount.toFixed(2)} 超过当前余额 ¥${balance.toFixed(2)}，将产生负债 ¥${(amount - balance).toFixed(2)}` 
+    };
   }
   
   return { valid: true };

@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { Transaction, Category, Account, Budget, Settings, QuickAmount } from '../types';
 
-let isWeb = Platform.OS === 'web';
+const isWeb = Platform.OS === 'web';
 
 export const initDatabase = async (): Promise<void> => {
   if (isWeb) {

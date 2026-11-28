@@ -1,275 +1,218 @@
-import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TouchableOpacity,
-  Alert,
-  Modal,
-  TextInput
-} from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Modal, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAppStore } from '../../src/store';
-import { colors, spacing, borderRadius, fontSize, fontWeight, shadows } from '../../src/theme/colors';
+import { useTheme, spacing, radius, fontSize, fontWeight, shadow } from '../../src/theme';
 import { Category } from '../../src/types';
+import { Button, IconButton, Input, Badge, EmptyState } from '../../src/components/ui';
+import { ToastService, ConfirmService } from '../../src/services/feedback';
+
+const ICON_OPTIONS = ['🍜', '🚌', '🛒', '🎮', '💊', '📚', '🏠', '📱', '📦', '💰', '🎁', '📈', '💼', '🧾', '💵', '📝', '🎯', '☕', '🐾', '✈️', '🎓', '⛽'];
 
 export default function CategoryManageScreen() {
   const router = useRouter();
+  const { c } = useTheme();
   const { categories, addCategory, updateCategory, deleteCategory } = useAppStore();
-  
+
   const [showModal, setShowModal] = useState(false);
-  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
-  const [categoryName, setCategoryName] = useState('');
-  const [categoryIcon, setCategoryIcon] = useState('📝');
-  const [categoryType, setCategoryType] = useState<'income' | 'expense'>('expense');
-  const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
+  const [editing, setEditing] = useState<Category | null>(null);
+  const [name, setName] = useState('');
+  const [icon, setIcon] = useState('📝');
+  const [type, setType] = useState<'income' | 'expense'>('expense');
+  const [filter, setFilter] = useState<'all' | 'income' | 'expense'>('all');
+  const [showHelp, setShowHelp] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const filteredCategories = filterType === 'all' 
-    ? categories 
-    : categories.filter(c => c.type === filterType);
+  useEffect(() => {
+    // 操作说明只在首次进入时短暂提示（代替常驻说明卡）
+    setShowHelp(true);
+    const t = setTimeout(() => setShowHelp(false), 5000);
+    return () => clearTimeout(t);
+  }, []);
 
-  const iconOptions = ['🍜', '🚌', '🛒', '🎮', '💊', '📚', '🏠', '📱', '📦', '💰', '🎁', '📈', '💼', '🧾', '💵', '📝', '🎯', '✨', '🌟', '💫'];
+  const list = filter === 'all' ? categories : categories.filter(x => x.type === filter);
 
-  const handleAddCategory = () => {
-    setEditingCategory(null);
-    setCategoryName('');
-    setCategoryIcon('📝');
-    setCategoryType('expense');
+  const openAdd = () => {
+    setEditing(null);
+    setName(''); setIcon('📝'); setType('expense'); setError(null);
     setShowModal(true);
   };
 
-  const handleEditCategory = (category: Category) => {
-    setEditingCategory(category);
-    setCategoryName(category.name);
-    setCategoryIcon(category.icon);
-    setCategoryType(category.type);
+  const openEdit = (cat: Category) => {
+    setEditing(cat);
+    setName(cat.name); setIcon(cat.icon); setType(cat.type); setError(null);
     setShowModal(true);
   };
 
-  const handleSaveCategory = async () => {
-    if (!categoryName.trim()) {
-      Alert.alert('错误', '请输入分类名称');
-      return;
-    }
-
-    if (editingCategory) {
-      await updateCategory(editingCategory.id, {
-        name: categoryName.trim(),
-        icon: categoryIcon,
-        type: categoryType
-      });
-      Alert.alert('成功', '分类已更新');
+  const handleSave = async () => {
+    if (!name.trim()) { setError('请输入分类名称'); return; }
+    if (editing) {
+      await updateCategory(editing.id, { name: name.trim(), icon, type });
+      ToastService.show('分类已更新', 'success');
     } else {
       await addCategory({
-        name: categoryName.trim(),
-        icon: categoryIcon,
-        type: categoryType,
+        name: name.trim(),
+        icon,
+        type,
         isDefault: false,
-        isVisible: true
+        isVisible: true,
+        sortOrder: categories.length,
       });
-      Alert.alert('成功', '分类已添加');
+      ToastService.show('分类已添加', 'success');
     }
-
     setShowModal(false);
   };
 
-  const handleDeleteCategory = (category: Category) => {
-    if (category.isDefault) {
-      Alert.alert('无法删除', '默认分类不能删除');
+  const handleDelete = (cat: Category) => {
+    if (cat.isDefault) {
+      ToastService.show('默认分类不能删除', 'info');
       return;
     }
-
-    Alert.alert(
-      '确认删除',
-      `确定要删除「${category.name}」分类吗？`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '删除',
-          style: 'destructive',
-          onPress: async () => {
-            await deleteCategory(category.id);
-            Alert.alert('成功', '分类已删除');
-          }
-        }
-      ]
-    );
+    ConfirmService.confirm({
+      title: `删除「${cat.name}」分类？`,
+      message: '删除后无法恢复。已有账单会保留原来的分类名称，统计将按「历史分类」展示。',
+      confirmText: '删除',
+      destructive: true,
+    }).then(async ok => {
+      if (!ok) return;
+      await deleteCategory(cat.id);
+      ToastService.show('分类已删除', 'success');
+    });
   };
 
-  const handleToggleVisibility = async (category: Category) => {
-    await updateCategory(category.id, { isVisible: !category.isVisible });
+  const handleMove = async (cat: Category, dir: -1 | 1) => {
+    const idx = list.findIndex(x => x.id === cat.id);
+    const target = list[idx + dir];
+    if (!target) return;
+    await updateCategory(cat.id, { sortOrder: target.sortOrder });
+    await updateCategory(target.id, { sortOrder: cat.sortOrder });
   };
 
-  const renderCategoryItem = ({ item }: { item: Category }) => (
-    <View style={[styles.categoryItem, !item.isVisible && styles.categoryItemHidden]}>
-      <View style={styles.categoryIcon}>
-        <Text style={styles.iconText}>{item.icon}</Text>
+  const handleSetDefault = async (cat: Category) => {
+    if (cat.isDefault) return;
+    const sameType = categories.filter(x => x.type === cat.type && x.isDefault);
+    for (const x of sameType) await updateCategory(x.id, { isDefault: false });
+    await updateCategory(cat.id, { isDefault: true });
+    ToastService.show(`已将「${cat.name}」设为默认${cat.type === 'expense' ? '支出' : '收入'}分类`, 'success');
+  };
+
+  const renderItem = ({ item, index }: { item: Category; index: number }) => (
+    <View style={[styles.item, { backgroundColor: c.card, ...shadow.card }, !item.isVisible && { opacity: 0.55 }]}>
+      <View style={{ flexDirection: 'column', marginRight: 2 }}>
+        <IconButton
+          name="chevron-up"
+          size={16}
+          color={index === 0 ? c.border : c.textTertiary}
+          onPress={() => handleMove(item, -1)}
+          accessibilityLabel="上移"
+        />
+        <IconButton
+          name="chevron-down"
+          size={16}
+          color={index === list.length - 1 ? c.border : c.textTertiary}
+          onPress={() => handleMove(item, 1)}
+          accessibilityLabel="下移"
+        />
       </View>
-      
-      <View style={styles.categoryInfo}>
-        <Text style={styles.categoryName}>{item.name}</Text>
-        <Text style={styles.categoryType}>
-          {item.type === 'income' ? '收入' : '支出'}
-          {item.isDefault ? ' · 默认' : ''}
-          {!item.isVisible ? ' · 已隐藏' : ''}
+      <View style={[styles.iconBox, { backgroundColor: c.surface }]}>
+        <Text style={{ fontSize: 20 }}>{item.icon}</Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Text style={{ fontSize: fontSize.md, fontWeight: fontWeight.medium, color: c.text }}>{item.name}</Text>
+          {item.isDefault ? <Badge text="默认" tone="warning" /> : null}
+          {!item.isVisible ? <Badge text="已隐藏" tone="neutral" /> : null}
+        </View>
+        <Text style={{ fontSize: fontSize.xs, color: c.textTertiary, marginTop: 2 }}>
+          {item.type === 'income' ? '收入分类' : '支出分类'}
         </Text>
       </View>
-      
-      <View style={styles.categoryActions}>
-        <TouchableOpacity
-          style={styles.actionButton}
-          onPress={() => handleToggleVisibility(item)}
-        >
-          <Ionicons
-            name={item.isVisible ? 'eye' : 'eye-off'}
-            size={20}
-            color={item.isVisible ? colors.primary : colors.text.secondary.light}
-          />
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          style={styles.actionButton}
-          onPress={() => handleEditCategory(item)}
-        >
-          <Ionicons name="create-outline" size={20} color={colors.primary} />
-        </TouchableOpacity>
-        
-        {!item.isDefault && (
-          <TouchableOpacity
-            style={styles.actionButton}
-            onPress={() => handleDeleteCategory(item)}
-          >
-            <Ionicons name="trash-outline" size={20} color={colors.danger} />
-          </TouchableOpacity>
-        )}
+      <View style={{ flexDirection: 'row' }}>
+        <IconButton name={item.isDefault ? 'star' : 'star-outline'} size={19} color={item.isDefault ? c.warning : c.textTertiary} onPress={() => handleSetDefault(item)} accessibilityLabel="设为默认" />
+        <IconButton name={item.isVisible ? 'eye-outline' : 'eye-off-outline'} size={19} color={c.textSecondary} onPress={async () => {
+          await updateCategory(item.id, { isVisible: !item.isVisible });
+        }} accessibilityLabel="显示/隐藏" />
+        <IconButton name="create-outline" size={19} color={c.primary} onPress={() => openEdit(item)} accessibilityLabel="编辑" />
+        {!item.isDefault ? (
+          <IconButton name="trash-outline" size={19} color={c.danger} onPress={() => handleDelete(item)} accessibilityLabel="删除" />
+        ) : null}
       </View>
     </View>
   );
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={colors.text.primary.light} />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>分类管理</Text>
-        <TouchableOpacity style={styles.addButton} onPress={handleAddCategory}>
-          <Ionicons name="add" size={24} color={colors.primary} />
-        </TouchableOpacity>
+    <SafeAreaView style={[styles.container, { backgroundColor: c.bg }]} edges={['top']}>
+      {/* 页头 */}
+      <View style={[styles.header, { backgroundColor: c.card, borderBottomColor: c.border }]}>
+        <IconButton name="arrow-back" size={22} onPress={() => router.back()} accessibilityLabel="返回" />
+        <Text style={{ fontSize: fontSize.lg, fontWeight: fontWeight.semibold, color: c.text }}>分类管理</Text>
+        <IconButton name="add" size={24} color={c.primary} onPress={openAdd} accessibilityLabel="添加分类" />
       </View>
 
-      <View style={styles.filterRow}>
-        {(['all', 'expense', 'income'] as const).map(type => (
+      {showHelp ? (
+        <View style={[styles.help, { backgroundColor: c.primarySoft }]}>
+          <Ionicons name="information-circle" size={14} color={c.primary} />
+          <Text style={{ flex: 1, fontSize: fontSize.xs, color: c.primary, lineHeight: 17 }}>
+            箭头调整顺序 · 星标设为默认 · 眼睛控制显示 · 分类改名后，新账单用新名字，旧账单保留历史名
+          </Text>
+          <IconButton name="close" size={13} color={c.primary} onPress={() => setShowHelp(false)} />
+        </View>
+      ) : null}
+
+      <View style={{ flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}>
+        {(['all', 'expense', 'income'] as const).map(f => (
           <TouchableOpacity
-            key={type}
-            style={[styles.filterChip, filterType === type && styles.filterChipActive]}
-            onPress={() => setFilterType(type)}
+            key={f}
+            onPress={() => setFilter(f)}
+            style={[styles.filterChip, { backgroundColor: filter === f ? c.primary : c.surface }]}
           >
-            <Text style={[styles.filterChipText, filterType === type && styles.filterChipTextActive]}>
-              {type === 'all' ? '全部' : type === 'income' ? '收入' : '支出'}
+            <Text style={{ fontSize: fontSize.sm, color: filter === f ? c.onPrimary : c.textSecondary }}>
+              {f === 'all' ? '全部' : f === 'income' ? '收入' : '支出'}
             </Text>
           </TouchableOpacity>
         ))}
       </View>
 
       <FlatList
-        data={filteredCategories}
-        keyExtractor={(item) => item.id}
-        renderItem={renderCategoryItem}
-        contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <Ionicons name="list-outline" size={48} color={colors.text.secondary.light} />
-            <Text style={styles.emptyText}>暂无分类</Text>
-          </View>
-        }
+        data={list}
+        keyExtractor={item => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={{ padding: spacing.md, paddingTop: spacing.xs }}
+        ListEmptyComponent={<EmptyState icon="list-outline" title="暂无分类" description="点右上角 + 创建你自己的分类。" />}
       />
 
-      <Modal
-        visible={showModal}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setShowModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>
-              {editingCategory ? '编辑分类' : '添加分类'}
+      <Modal visible={showModal} transparent animationType="fade" onRequestClose={() => setShowModal(false)}>
+        <View style={[styles.modalOverlay, { backgroundColor: c.overlay }]}>
+          <View style={[styles.modalCard, { backgroundColor: c.card }]}>
+            <Text style={{ fontSize: fontSize.lg, fontWeight: fontWeight.semibold, color: c.text, textAlign: 'center', marginBottom: spacing.md }}>
+              {editing ? '编辑分类' : '添加分类'}
             </Text>
-
-            <Text style={styles.modalLabel}>分类名称</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="输入分类名称"
-              placeholderTextColor={colors.text.secondary.light}
-              value={categoryName}
-              onChangeText={setCategoryName}
-            />
-
-            <Text style={styles.modalLabel}>分类图标</Text>
+            <Text style={{ fontSize: fontSize.sm, color: c.textSecondary, marginBottom: 6 }}>图标</Text>
             <View style={styles.iconGrid}>
-              {iconOptions.map(icon => (
+              {ICON_OPTIONS.map(ic => (
                 <TouchableOpacity
-                  key={icon}
-                  style={[
-                    styles.iconOption,
-                    categoryIcon === icon && styles.iconOptionActive
-                  ]}
-                  onPress={() => setCategoryIcon(icon)}
+                  key={ic}
+                  style={[styles.iconOption, { backgroundColor: icon === ic ? c.primarySoft : c.surface }, icon === ic && { borderColor: c.primary, borderWidth: 1.5 }]}
+                  onPress={() => setIcon(ic)}
                 >
-                  <Text style={styles.iconOptionText}>{icon}</Text>
+                  <Text style={{ fontSize: 20 }}>{ic}</Text>
                 </TouchableOpacity>
               ))}
             </View>
-
-            <Text style={styles.modalLabel}>分类类型</Text>
-            <View style={styles.typeSelector}>
-              <TouchableOpacity
-                style={[
-                  styles.typeOption,
-                  categoryType === 'expense' && styles.typeOptionActive
-                ]}
-                onPress={() => setCategoryType('expense')}
-              >
-                <Text style={[
-                  styles.typeOptionText,
-                  categoryType === 'expense' && styles.typeOptionTextActive
-                ]}>
-                  支出
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.typeOption,
-                  categoryType === 'income' && styles.typeOptionIncome
-                ]}
-                onPress={() => setCategoryType('income')}
-              >
-                <Text style={[
-                  styles.typeOptionText,
-                  categoryType === 'income' && styles.typeOptionTextActive
-                ]}>
-                  收入
-                </Text>
-              </TouchableOpacity>
+            <View style={{ marginTop: spacing.sm }}>
+              <Input label="分类名称" value={name} onChangeText={setName} placeholder="如：宠物" maxLength={10} error={!!error} />
             </View>
-
-            <View style={styles.modalButtons}>
-              <TouchableOpacity
-                style={[styles.modalButton, styles.modalButtonCancel]}
-                onPress={() => setShowModal(false)}
-              >
-                <Text style={styles.modalButtonCancelText}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalButton, styles.modalButtonConfirm]}
-                onPress={handleSaveCategory}
-              >
-                <Text style={styles.modalButtonConfirmText}>保存</Text>
-              </TouchableOpacity>
+            {error ? <Text style={{ fontSize: fontSize.xs, color: c.danger, marginTop: 4 }}>{error}</Text> : null}
+            <Text style={{ fontSize: fontSize.sm, color: c.textSecondary, marginTop: spacing.sm, marginBottom: 6 }}>类型</Text>
+            <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+              <Button title="支出" variant={type === 'expense' ? 'danger' : 'secondary'} style={{ flex: 1 }} onPress={() => setType('expense')} />
+              <Button title="收入" variant={type === 'income' ? 'primary' : 'secondary'} style={{ flex: 1 }} onPress={() => setType('income')} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
+              <Button title="取消" variant="secondary" style={{ flex: 1 }} onPress={() => setShowModal(false)} />
+              <Button title="保存" style={{ flex: 1 }} onPress={handleSave} />
             </View>
           </View>
         </View>
@@ -281,216 +224,71 @@ export default function CategoryManageScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background.light
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    backgroundColor: colors.card.light,
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border.light
   },
-  backButton: {
-    padding: spacing.sm
-  },
-  headerTitle: {
-    fontSize: fontSize.lg,
-    fontWeight: fontWeight.semibold,
-    color: colors.text.primary.light
-  },
-  addButton: {
-    padding: spacing.sm
-  },
-  filterRow: {
+  help: {
     flexDirection: 'row',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    gap: spacing.sm
+    alignItems: 'center',
+    gap: 6,
+    marginHorizontal: spacing.md,
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 8,
+    borderRadius: radius.md,
   },
   filterChip: {
+    minHeight:44,justifyContent:'center',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.full,
-    backgroundColor: colors.surface.light
+    paddingVertical: 6,
+    borderRadius: radius.full,
   },
-  filterChipActive: {
-    backgroundColor: colors.primary
-  },
-  filterChipText: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light
-  },
-  filterChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: fontWeight.medium
-  },
-  listContent: {
-    padding: spacing.md
-  },
-  categoryItem: {
+  item: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.card.light,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
+    padding: spacing.sm,
+    paddingLeft: 0,
+    borderRadius: radius.lg,
     marginBottom: spacing.sm,
-    ...shadows.sm
   },
-  categoryItemHidden: {
-    opacity: 0.6
-  },
-  categoryIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: borderRadius.lg,
-    backgroundColor: colors.surface.light,
-    justifyContent: 'center',
+  iconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.md,
     alignItems: 'center',
-    marginRight: spacing.md
-  },
-  iconText: {
-    fontSize: 22
-  },
-  categoryInfo: {
-    flex: 1
-  },
-  categoryName: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: colors.text.primary.light
-  },
-  categoryType: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light,
-    marginTop: 2
-  },
-  categoryActions: {
-    flexDirection: 'row',
-    gap: spacing.sm
-  },
-  actionButton: {
-    padding: spacing.sm
-  },
-  emptyContainer: {
-    flex: 1,
     justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: spacing.xxl
-  },
-  emptyText: {
-    fontSize: fontSize.md,
-    color: colors.text.secondary.light,
-    marginTop: spacing.md
+    marginRight: spacing.sm,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     justifyContent: 'center',
-    alignItems: 'center'
-  },
-  modalContent: {
-    backgroundColor: colors.background.light,
-    borderRadius: borderRadius.xl,
+    alignItems: 'center',
     padding: spacing.lg,
-    width: '85%',
-    maxWidth: 400,
-    maxHeight: '80%'
   },
-  modalTitle: {
-    fontSize: fontSize.xl,
-    fontWeight: fontWeight.semibold,
-    color: colors.text.primary.light,
-    textAlign: 'center',
-    marginBottom: spacing.lg
-  },
-  modalLabel: {
-    fontSize: fontSize.sm,
-    color: colors.text.secondary.light,
-    marginBottom: spacing.xs
-  },
-  modalInput: {
-    fontSize: fontSize.md,
-    color: colors.text.primary.light,
-    backgroundColor: colors.surface.light,
-    borderRadius: borderRadius.lg,
-    padding: spacing.md,
-    marginBottom: spacing.md
+  modalCard: {
+    width: '100%',
+    maxWidth: 380,
+    borderRadius: radius.xl,
+    padding: spacing.lg,
+    maxHeight: '85%',
   },
   iconGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.sm,
-    marginBottom: spacing.md
+    gap: spacing.xs,
   },
   iconOption: {
-    width: 44,
-    height: 44,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.surface.light,
+    minWidth: 44,
+    minHeight: 44,
+    borderRadius: radius.md,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center'
+    borderColor: 'transparent',
   },
-  iconOptionActive: {
-    backgroundColor: colors.primaryLight + '30',
-    borderWidth: 2,
-    borderColor: colors.primary
-  },
-  iconOptionText: {
-    fontSize: 22
-  },
-  typeSelector: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginBottom: spacing.lg
-  },
-  typeOption: {
-    flex: 1,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
-    backgroundColor: colors.surface.light,
-    alignItems: 'center'
-  },
-  typeOptionActive: {
-    backgroundColor: colors.danger
-  },
-  typeOptionIncome: {
-    backgroundColor: colors.success
-  },
-  typeOptionText: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: colors.text.primary.light
-  },
-  typeOptionTextActive: {
-    color: '#FFFFFF'
-  },
-  modalButtons: {
-    flexDirection: 'row',
-    gap: spacing.md
-  },
-  modalButton: {
-    flex: 1,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
-    alignItems: 'center'
-  },
-  modalButtonCancel: {
-    backgroundColor: colors.surface.light
-  },
-  modalButtonConfirm: {
-    backgroundColor: colors.primary
-  },
-  modalButtonCancelText: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: colors.text.primary.light
-  },
-  modalButtonConfirmText: {
-    fontSize: fontSize.md,
-    fontWeight: fontWeight.medium,
-    color: '#FFFFFF'
-  }
 });
